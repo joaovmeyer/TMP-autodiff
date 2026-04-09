@@ -492,6 +492,57 @@ constexpr auto solveLU(const std::array<std::array<float, N>, N>& A, const std::
 
 
 
+constexpr auto solve_linear_system(auto&& A, auto&& b) {
+
+    using T = std::decay_t<decltype(A[0][0])>;
+    const auto N = A.size();
+
+    for (std::size_t k = 0; k < N - 1; ++k) {
+
+        std::size_t pivot_idx = k;
+        auto pivot_value = std::abs(A[pivot_idx][k]);
+        for (std::size_t i = k + 1; i < N; ++i) {
+            const auto curr_value = std::abs(A[i][k]);
+            if (curr_value > pivot_value) {
+                pivot_idx = i;
+                pivot_value = curr_value;
+            }
+        }
+
+        std::swap(A[k], A[pivot_idx]);
+        std::swap(b[k], b[pivot_idx]);
+
+        const auto inv_A = T{1} / A[k][k];
+        for (std::size_t i = k + 1; i < N; ++i) {
+            const auto m = A[i][k] * inv_A;
+            A[i][k] = T{0};
+
+            for (std::size_t j = k + 1; j < N; ++j) {
+                A[i][j] -= m * A[k][j];
+            }
+            b[i] -= m * b[k];
+        }
+    }
+
+    // solve the triangular system
+    std::decay_t<decltype(A[0])> x{};
+    if constexpr (requires { x.resize(N); }) x.resize(N);
+    std::fill(x.begin(), x.end(), T{0});
+
+    for (size_t i = N; i-- > 0; ) {
+        auto sum = b[i];
+        for (size_t j = i + 1; j < N; ++j) {
+            sum -= A[i][j] * x[j];
+        }
+
+        x[i] = sum / A[i][i];
+    }
+
+    return x;
+
+}
+
+
 
 
 constexpr auto solve_nonlinear_system(auto func, auto jac, auto X0, int iter) {
@@ -500,6 +551,7 @@ constexpr auto solve_nonlinear_system(auto func, auto jac, auto X0, int iter) {
         // inverte o sinal aqui (-=), mas...
         ((std::get<Is>(X0).val -= std::get<Is>(delta)), ...);
     };
+    auto idx_seq = std::make_index_sequence<std::tuple_size_v<decltype(X0)>>();
 
     for (int i = 0; i < iter; ++i) {
         auto F = func(X0);
@@ -509,11 +561,9 @@ constexpr auto solve_nonlinear_system(auto func, auto jac, auto X0, int iter) {
         // ...troca o sinal aqui
         // std::transform(F.begin(), F.end(), F.begin(), [](auto x) { return -x; });
 
-        // resolve com fatoração LU (trocar!!!)
-        auto [perm, LU] = LUDecomp(jac(X0));
-        auto delta = solveLU(LU, F, perm);
+        auto delta = solve_linear_system(jac(X0), std::move(F));
         
-        update_X(X0, delta, std::make_index_sequence<std::tuple_size_v<decltype(X0)>>());
+        update_X(X0, delta, idx_seq);
 
         // testa se convergiu 2?
     }
@@ -521,6 +571,19 @@ constexpr auto solve_nonlinear_system(auto func, auto jac, auto X0, int iter) {
     return X0;
 }
 
+
+
+constexpr auto make_jac(auto X, auto... funcs) {
+    return [...grads = make_gradient(funcs, X)](auto&& inp) {
+        return std::to_array({ std::apply(grads, std::forward<decltype(inp)>(inp))... });
+    };
+}
+
+constexpr auto make_funcs_vector(auto... funcs) {
+    return [&](auto&& inp) {
+        return std::to_array({ std::apply(funcs, std::forward<decltype(inp)>(inp))... });
+    };
+}
 
 int main() {
 
@@ -531,25 +594,14 @@ int main() {
     auto f1 = exp(x1) + x2 - Const<1.0f>{};
     auto f2 = x1 * x1 + x2 * x2 - Const<4.0f>{};
 
-    auto grad_f1 = make_gradient(f1, X);
-    auto grad_f2 = make_gradient(f2, X);
-
-    auto evaluate_jac = [grad_f1, grad_f2](auto X) {
-        std::array jac = {
-            std::apply(grad_f1, X),
-            std::apply(grad_f2, X)
-        };
-        return jac;
-    };
-    auto evaluate_func = [f1, f2](auto X) {
-        return std::array{ std::apply(f1, X), std::apply(f2, X) };
-    };
-
+    auto evaluate_jac = make_jac(X, f1, f2);
+    auto evaluate_func = make_funcs_vector(f1, f2);
 
     auto approx = solve_nonlinear_system(evaluate_func, evaluate_jac, X, 5);
 
+    std::puts("Found solution: ");
     std::apply([](auto&&... x) { (print(x.val), ...); }, approx);
-    std::puts("");
+    std::puts("Residuals: ");
     std::apply([](auto&&... x) { (print(x), ...); }, evaluate_func(approx));
 
 	return 0;
